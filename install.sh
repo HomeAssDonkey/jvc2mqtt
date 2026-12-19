@@ -12,8 +12,9 @@
 #      sudo ./install.sh --check      # just print a health report
 #
 #  Installs the JVC tools (jvc-probe, protocol in PROTOCOL.md) and, if switched
-#  on, the Music Assistant player that plays through the radio and the jvc2mqtt
-#  bridge (the radio's settings as Home Assistant entities). Safe to re-run.
+#  on, the jvc2mqtt bridge (the radio's settings as Home Assistant entities).
+#  Safe to re-run. The radio's music isn't played from here any more: an Echo
+#  with techo5-jvc-player plays it, and runs the Go bridge beside it (README).
 #  Settings: /etc/jvc2mqtt/jvc2mqtt.conf
 #
 #  The Bluetooth adapter's firmware and power-up belong to the host's own
@@ -24,13 +25,12 @@ set -euo pipefail
 REPO_URL="https://github.com/HomeAssDonkey/jvc2mqtt"
 CONF_DIR=/etc/jvc2mqtt
 CONF="$CONF_DIR/jvc2mqtt.conf"
-HA_TOKEN_FILE="$CONF_DIR/ha-token"
+# Left by older versions (the radio's track display, which now runs on the Echo)
+OLD_HA_TOKEN_FILE="$CONF_DIR/ha-token"
 MQTT_PASSWORD_FILE="$CONF_DIR/mqtt-password"
 APP_DIR=/opt/jvc2mqtt
 LOG=/var/log/jvc2mqtt-install.log
-# Where these parts lived before they moved out of the Odroid repo
-OLD_CONF=/etc/odroid-ha/odroid-ha.conf
-OLD_TOKEN=/etc/odroid-ha/ha-token
+# Where the radio parts lived before they moved out of the Odroid repo (cleaned up once)
 OLD_APP_DIR=/opt/odroid-ha
 
 SRC_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -47,10 +47,8 @@ load_conf() {
     # shellcheck source=/dev/null
     if [ -r "$CONF" ]; then . "$CONF"; fi
     : "${JVC_MAC:=}" "${JVC_CHANNEL:=16}" "${BT_ADAPTER:=hci0}"
-    : "${SQUEEZELITE_BUFFER:=}" "${SQUEEZELITE_ALSA:=}" "${SQUEEZELITE_MAC:=}"
     : "${ENABLE_BRIDGE:=0}" "${MQTT_HOST:=}" "${MQTT_PORT:=1883}" "${MQTT_USER:=}"
     : "${RADIO_ENTITY_PREFIX:=car_radio}"
-    : "${ENABLE_RADIO_AUDIO:=1}" "${RADIO_AUDIO_NAME:=Car-Radio}" "${RADIO_AUDIO_SERVER:=}"
 }
 on() { [ "${!1:-0}" = "1" ]; }
 # Prints "hciN ADDRESS" for BT_ADAPTER, which is a name (hci0) or the adapter's own address
@@ -85,7 +83,6 @@ check() {
     echo "── jvc2mqtt ──"
     echo "  host:        $(hostname)  adapter $BT_ADAPTER $(adapter_addr)"
     echo "  radio:       ${JVC_MAC:-(JVC_MAC not set)}  channel ${JVC_CHANNEL}"
-    echo "  radio-audio: $(onoff ENABLE_RADIO_AUDIO)"
     echo "  bridge:      $(onoff ENABLE_BRIDGE)"
     echo "  time zone:   $(readlink -f /etc/localtime 2>/dev/null | sed 's|^.*/zoneinfo/||')  ($(date '+%H:%M'); the radio's clock follows it)"
     echo "── Bluetooth ──"
@@ -104,19 +101,6 @@ check() {
     echo "── Services ──"
     printf "  %-11s %s\n" bluetooth "$(systemctl is-active bluetooth 2>/dev/null || true)"
     printf "  %-11s %s\n" jvc-probe "$([ -x "$APP_DIR/tools/jvc-probe.py" ] && echo installed || echo missing)"
-    if on ENABLE_RADIO_AUDIO; then
-        printf "  %-11s %s\n" bluealsa "$(systemctl is-active bluealsa 2>/dev/null || true)"
-        printf "  %-11s %s\n" radio-link "$(systemctl is-active jvc2mqtt-radio-link 2>/dev/null || true)"
-        printf "  %-11s %s\n" "radio A2DP" "$(bluealsa-aplay -L 2>/dev/null | grep -qi "DEV=$JVC_MAC,PROFILE=a2dp" && echo connected || echo 'not connected (radio off or out of range?)')"
-        printf "  %-11s %s\n" squeezelite "$(systemctl is-active squeezelite 2>/dev/null || true)"
-        printf "  %-11s %s\n" "MA server" "$(ss -tn 2>/dev/null | grep -q ':3483 ' && echo connected || echo 'not connected (add the Squeezelite provider in Music Assistant)')"
-        if [ -s "$HA_TOKEN_FILE" ]; then
-            printf "  %-11s %s\n" radio-avrcp "$(systemctl is-active jvc2mqtt-radio-avrcp 2>/dev/null || true)"
-        else
-            printf "  %-11s %s\n" radio-avrcp "off (no Home Assistant token; jvc2mqtt-install --configure)"
-        fi
-        printf "  %-11s %s\n" "MA player" "$(sq_mac)  (Music Assistant player ID; pin it with SQUEEZELITE_MAC)"
-    fi
     if on ENABLE_BRIDGE; then
         printf "  %-11s %s\n" jvc2mqtt "$(systemctl is-active jvc2mqtt 2>/dev/null || true)"
         printf "  %-11s %s\n" MQTT "$(mqtt_host):$MQTT_PORT user ${MQTT_USER:-(none)}$([ -s "$MQTT_PASSWORD_FILE" ] || echo ', no password saved')"
@@ -125,17 +109,6 @@ check() {
         echo "              switch.${RADIO_ENTITY_PREFIX}_{bass_extend,remote_link}"
         journalctl -u jvc2mqtt -n 3 --no-pager -o cat 2>/dev/null | sed 's/^/  log: /' || true
     fi
-}
-# Squeezelite's player MAC = Music Assistant's player ID: SQUEEZELITE_MAC, or
-# else the first network interface's address (what Squeezelite picks itself)
-sq_mac() {
-    if [ -n "$SQUEEZELITE_MAC" ]; then echo "$SQUEEZELITE_MAC"; return; fi
-    local i
-    for i in /sys/class/net/*; do
-        [ "${i##*/}" = lo ] && continue
-        cat "$i/address" 2>/dev/null && return
-    done
-    echo "?"
 }
 if [ "${1:-}" = "--check" ]; then
     load_conf; check; exit 0
@@ -183,22 +156,6 @@ ask_str() {  # $1: variable  $2: question
     [ -n "$ans" ] && printf -v "$var" '%s' "$ans"
     set_conf "$var" "${!var:-}"
 }
-# Home Assistant long-lived token for the radio's track display and buttons.
-# Kept only in its own root-only file, never in the config.
-read_ha_token() {
-    local change=y tok
-    echo "  The radio can show Music Assistant's track and use its buttons with a Home"
-    echo "  Assistant long-lived access token (HA → your profile → Security → Long-lived"
-    echo "  access tokens). Empty = skip; the radio then just shows STOP."
-    if [ -s "$HA_TOKEN_FILE" ]; then
-        read -rp "  A token is already saved. Change it? [y/N] " change
-    fi
-    case "${change,,}" in y|yes) ;; *) return 0 ;; esac
-    read -rsp "  Token: " tok; echo
-    [ -n "$tok" ] || return 0
-    (umask 077; printf '%s\n' "$tok" >"$HA_TOKEN_FILE")
-    chmod 600 "$HA_TOKEN_FILE"
-}
 # MQTT password for the bridge, kept only in its own root-only file.
 read_mqtt_password() {
     local change=y pw
@@ -221,19 +178,11 @@ configure() {
         [[ $JVC_MAC =~ ^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$ ]] && break
         warn "That isn't a Bluetooth address like 88:E0:34:B7:98:6C."
     done
-    ask_yn ENABLE_RADIO_AUDIO "Play Music Assistant through the radio over Bluetooth?"
-    if on ENABLE_RADIO_AUDIO; then
-        ask_str RADIO_AUDIO_NAME "  Player name in Music Assistant (no spaces)"
-        RADIO_AUDIO_NAME=$(echo "$RADIO_AUDIO_NAME" | tr ' ' '-' | tr -cd 'A-Za-z0-9._-')
-        RADIO_AUDIO_NAME=${RADIO_AUDIO_NAME:-Car-Radio}
-        set_conf RADIO_AUDIO_NAME "$RADIO_AUDIO_NAME"
-        ask_str HA_API_URL "  Home Assistant address (empty = http://homeassistant.local:8123)"
-        read_ha_token
-    fi
     ask_yn ENABLE_BRIDGE "Run the jvc2mqtt bridge (radio settings as Home Assistant entities over MQTT)?"
     if on ENABLE_BRIDGE; then
         echo "  The bridge holds the radio's remote link, so the JVC Remote phone app can't connect"
         echo "  while it does. Turn switch.${RADIO_ENTITY_PREFIX}_remote_link off in HA to let the app in."
+        ask_str HA_API_URL "  Home Assistant address, e.g. http://192.168.1.3:8123 (the broker's host if MQTT_HOST is empty)"
         ask_str MQTT_HOST "  MQTT broker (empty = Home Assistant's host)"
         ask_str MQTT_PORT "  MQTT port"
         ask_str MQTT_USER "  MQTT user (a Home Assistant user works with the Mosquitto app)"
@@ -244,46 +193,19 @@ configure() {
     echo
 }
 
-# ─── Config (and a one-time move from the Odroid repo's config) ──────────────
-MOVED_KEYS="JVC_MAC JVC_CHANNEL ENABLE_RADIO_AUDIO RADIO_AUDIO_NAME RADIO_AUDIO_SERVER RADIO_RECONNECT_SECONDS RADIO_HA_ENTITY HA_API_URL"
+# ─── Config ───────────────────────────────────────────────────────────────────
 mkdir -p "$CONF_DIR"
 NEW_CONF=0
 if [ ! -f "$CONF" ]; then
     cp "$SRC_DIR/config/jvc2mqtt.conf.example" "$CONF"
     NEW_CONF=1
-    if [ -r "$OLD_CONF" ] && grep -q '^JVC_MAC=' "$OLD_CONF"; then
-        say "Moving the JVC settings over from $OLD_CONF"
-        old_val() {
-            (
-                set +u
-                # shellcheck source=/dev/null
-                . "$OLD_CONF"
-                printf '%s' "${!1:-}"
-            )
-        }
-        for k in $MOVED_KEYS; do
-            grep -q "^$k=" "$OLD_CONF" && set_conf "$k" "$(old_val "$k")"
-        done
-        # The Odroid repo had radio audio default off; keep the board's choice
-        grep -q '^ENABLE_RADIO_AUDIO=' "$OLD_CONF" || set_conf ENABLE_RADIO_AUDIO 0
-        # HA_API_URL used to fall back to the kiosk's HA_URL
-        if [ -z "$(old_val HA_API_URL)" ] && [ -n "$(old_val HA_URL)" ]; then
-            set_conf HA_API_URL "$(old_val HA_URL | sed -E 's|^([a-z]+://[^/]+).*|\1|')"
-        fi
-        if [ -s "$OLD_TOKEN" ] && [ ! -s "$HA_TOKEN_FILE" ]; then
-            (umask 077; cp "$OLD_TOKEN" "$HA_TOKEN_FILE"); chmod 600 "$HA_TOKEN_FILE"
-            rm -f "$OLD_TOKEN"
-        fi
-        NEW_CONF=0
-    fi
-fi
-# The old keys are ours now: take them out of the Odroid config so there's one place to edit
-if [ -w "$OLD_CONF" ] && grep -qE "^(ENABLE_JVC_TOOLS|${MOVED_KEYS// /|})=" "$OLD_CONF"; then
-    sed -i -E "/^(ENABLE_JVC_TOOLS|${MOVED_KEYS// /|})=/d" "$OLD_CONF"
-    say "Removed the JVC settings from $OLD_CONF (they live in $CONF now)"
 fi
 # Settings the repo no longer has: take them out so the config doesn't suggest they still work
-RETIRED_KEYS="VOLUME_LIMIT"   # 2026-11: the volume's top is the radio's AMP GAIN setting
+# 2026-11 VOLUME_LIMIT: the volume's top is the radio's AMP GAIN setting.
+# 2026-12 the radio audio part (Squeezelite, BlueALSA, the track display): the Echo plays to the radio now.
+RETIRED_KEYS="VOLUME_LIMIT ENABLE_RADIO_AUDIO RADIO_AUDIO_NAME RADIO_AUDIO_SERVER RADIO_RECONNECT_SECONDS
+ SQUEEZELITE_BUFFER SQUEEZELITE_ALSA SQUEEZELITE_MAC RADIO_IDLE_STATUS RADIO_IDLE_TEXT RADIO_HA_ENTITY"
+RETIRED_KEYS=$(echo $RETIRED_KEYS)   # one line, single spaces
 if grep -qE "^(${RETIRED_KEYS// /|})=" "$CONF"; then
     sed -i -E "/^(${RETIRED_KEYS// /|})=/d; /^# Highest volume Home Assistant may set/d" "$CONF"
     say "Removed retired settings from $CONF: $RETIRED_KEYS"
@@ -305,9 +227,8 @@ if [ "${1:-}" = "--configure" ] || { [ "$NEW_CONF" = 1 ] && [ -t 0 ]; }; then
 elif [ "$NEW_CONF" = 1 ]; then
     warn "Created $CONF with defaults. Run  jvc2mqtt-install --configure  to set the radio's address."
 fi
-if on ENABLE_RADIO_AUDIO && [ -z "$JVC_MAC" ]; then
-    warn "ENABLE_RADIO_AUDIO is on but JVC_MAC is empty; radio audio is skipped. Set it with  jvc2mqtt-install --configure"
-    ENABLE_RADIO_AUDIO=0
+if on ENABLE_BRIDGE && [ -z "$JVC_MAC" ]; then
+    warn "ENABLE_BRIDGE is on but JVC_MAC is empty. Set it with  jvc2mqtt-install --configure"
 fi
 
 exec > >(tee -a "$LOG") 2>&1
@@ -320,7 +241,6 @@ APT="apt-get -y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-co
 say "Installing packages"
 apt-get update
 $APT install bluez rfkill python3 git ca-certificates
-on ENABLE_RADIO_AUDIO && $APT install bluez-alsa-utils libasound2-plugin-bluez alsa-utils squeezelite python3-dbus python3-gi
 on ENABLE_BRIDGE && $APT install python3-paho-mqtt
 
 # ─── 2. Bluetooth on ──────────────────────────────────────────────────────────
@@ -331,18 +251,7 @@ if systemctl is-active --quiet bt-proxy 2>/dev/null; then
     warn "bt-proxy is running: its BLE scanning stops the dongle from connecting to the radio. Turn the proxy off on this board."
 fi
 
-# ─── 3. Moved from the Odroid repo: remove the old copies ────────────────────
-for u in odroid-ha-radio-avrcp odroid-ha-radio-link; do
-    if [ -f "/etc/systemd/system/$u.service" ]; then
-        say "Removing the old $u.service (now jvc2mqtt-${u#odroid-ha-})"
-        systemctl disable --now "$u" 2>/dev/null || true
-        rm -f "/etc/systemd/system/$u.service"
-        systemctl daemon-reload
-    fi
-done
-rm -rf "$OLD_APP_DIR/jvc" "$OLD_APP_DIR/radio"
-
-# ─── 4. JVC tools ─────────────────────────────────────────────────────────────
+# ─── 3. JVC tools ─────────────────────────────────────────────────────────────
 say "Installing the JVC tools"
 install -d "$APP_DIR/tools"
 install -m 755 "$SRC_DIR/tools/jvc-probe.py" "$APP_DIR/tools/jvc-probe.py"
@@ -352,113 +261,38 @@ install -m 644 "$SRC_DIR/PROTOCOL.md" "$APP_DIR/PROTOCOL.md"
 ln -sf "$APP_DIR/tools/jvc-probe.py" /usr/local/sbin/jvc-probe
 ln -sf "$APP_DIR/tools/jvc-tests.sh" /usr/local/sbin/jvc-tests
 
-# ─── 5. Radio audio: Music Assistant player through the radio ────────────────
-# Squeezelite (found by Music Assistant's Squeezelite provider) plays into
-# BlueALSA, which streams A2DP to the radio. radio-link.sh reconnects the
-# radio's audio whenever it comes back (car started).
+# ─── 4. The old radio audio part: take it off a host that still has it ──────
+# Squeezelite → BlueALSA → the radio, and the AVRCP track display, used to run
+# here. The radio's music now plays from an Echo (techo5-jvc-player), which also
+# shows the track, so a host that had them gets them removed once.
 SQ_DEFAULTS=/etc/default/squeezelite
-SQ_ORDER_DROPIN=/etc/systemd/system/squeezelite.service.d/zz-stop-before-bluealsa.conf
-RADIO_UNIT=/etc/systemd/system/jvc2mqtt-radio-link.service
-AVRCP_UNIT=/etc/systemd/system/jvc2mqtt-radio-avrcp.service
-rm_avrcp_unit() {
-    [ -f "$AVRCP_UNIT" ] || return 0
-    systemctl disable --now jvc2mqtt-radio-avrcp 2>/dev/null || true
-    rm -f "$AVRCP_UNIT"
-    systemctl daemon-reload
-}
-if on ENABLE_RADIO_AUDIO; then
-    say "Setting up radio audio (player \"$RADIO_AUDIO_NAME\")"
-    install -d "$APP_DIR/radio"
-    install -m 755 "$SRC_DIR/radio/radio-link.sh" "$APP_DIR/radio/radio-link.sh"
-    install -m 755 "$SRC_DIR/radio/avrcp-player.py" "$APP_DIR/radio/avrcp-player.py"
-    cat >"$RADIO_UNIT" <<EOF
-# Generated by jvc2mqtt install.sh
-[Unit]
-Description=Keep the JVC radio's Bluetooth audio connected
-After=bluetooth.service bluealsa.service
-Wants=bluealsa.service
-
-[Service]
-ExecStart=$APP_DIR/radio/radio-link.sh
-Restart=always
-RestartSec=10
-
-[Install]
-WantedBy=multi-user.target
-EOF
-    # Keep the distro's original once, so switching the part off can put it back
-    # (a board moved from the Odroid repo already has it)
-    [ -f "$SQ_DEFAULTS" ] && [ ! -f "$SQ_DEFAULTS.dietpi-orig" ] && cp "$SQ_DEFAULTS" "$SQ_DEFAULTS.dietpi-orig"
-    # -C 5: let go of the radio 5 s after playback stops. -r/-R: the A2DP link
-    # runs at 48 kHz, so resample (only) tracks that aren't 48 kHz.
-    # -b / -a: stream/output and ALSA (BlueALSA) buffers, from the config, for
-    # skips at the start of playback (underruns while the A2DP stream starts).
-    SQ_NAME=$(echo "$RADIO_AUDIO_NAME" | tr ' ' '-' | tr -cd 'A-Za-z0-9._-')
-    SQ_BUF=$(echo "$SQUEEZELITE_BUFFER" | tr -cd '0-9:')
-    SQ_ALSA=$(echo "$SQUEEZELITE_ALSA" | tr -cd '0-9:')
-    SQ_MAC=$(echo "$SQUEEZELITE_MAC" | tr -cd '0-9A-Fa-f:')
-    cat >"$SQ_DEFAULTS" <<EOF
-# Generated by jvc2mqtt install.sh: Music Assistant → Squeezelite → BlueALSA → JVC radio
-ARGS="-W -C 5 -n ${SQ_NAME:-Car-Radio} -o bluealsa:DEV=$JVC_MAC,PROFILE=a2dp -r 48000 -R mE${SQ_BUF:+ -b $SQ_BUF}${SQ_ALSA:+ -a $SQ_ALSA}${SQ_MAC:+ -m $SQ_MAC}${RADIO_AUDIO_SERVER:+ -s $RADIO_AUDIO_SERVER}"
-EOF
-    # Squeezelite plays into BlueALSA. Without an order between them, a shutdown can stop BlueALSA first; Squeezelite
-    # then hangs on its dead audio device and ignores SIGTERM until systemd kills it after 90 s ("A stop job is
-    # running for squeezelite.service"). After= makes it stop first; the short timeout is the safety net.
-    install -d "$(dirname "$SQ_ORDER_DROPIN")"
-    cat >"$SQ_ORDER_DROPIN" <<EOF
-# Generated by jvc2mqtt install.sh: stop Squeezelite before BlueALSA and Bluetooth at shutdown
-[Unit]
-After=bluealsa.service bluetooth.service
-
-[Service]
-TimeoutStopSec=10
-EOF
-    # The radio's track display and buttons (AVRCP), mirrored from Home
-    # Assistant's media_player for the Music Assistant player. Needs a token.
-    if [ -s "$HA_TOKEN_FILE" ]; then
-        chmod 600 "$HA_TOKEN_FILE"
-        cat >"$AVRCP_UNIT" <<EOF
-# Generated by jvc2mqtt install.sh
-[Unit]
-Description=Show Music Assistant's track on the JVC radio and take its buttons (AVRCP)
-After=bluetooth.service network-online.target
-Wants=network-online.target
-
-[Service]
-ExecStart=/usr/bin/python3 $APP_DIR/radio/avrcp-player.py
-Restart=always
-RestartSec=15
-
-[Install]
-WantedBy=multi-user.target
-EOF
-    else
-        warn "No Home Assistant token in $HA_TOKEN_FILE: the radio will show STOP and its buttons won't control Music Assistant."
-        rm_avrcp_unit
+for u in jvc2mqtt-radio-avrcp jvc2mqtt-radio-link odroid-ha-radio-avrcp odroid-ha-radio-link; do
+    if [ -f "/etc/systemd/system/$u.service" ]; then
+        say "Removing the old radio audio service $u"
+        systemctl disable --now "$u" 2>/dev/null || true
+        rm -f "/etc/systemd/system/$u.service"
+        OLD_RADIO=1
     fi
+done
+if [ -f /etc/systemd/system/squeezelite.service.d/zz-stop-before-bluealsa.conf ] || [ "${OLD_RADIO:-0}" = 1 ]; then
+    rm -f /etc/systemd/system/squeezelite.service.d/zz-stop-before-bluealsa.conf
+    rmdir --ignore-fail-on-non-empty /etc/systemd/system/squeezelite.service.d 2>/dev/null || true
     systemctl daemon-reload
-    systemctl enable --now bluealsa
-    systemctl enable jvc2mqtt-radio-link squeezelite
-    systemctl restart jvc2mqtt-radio-link squeezelite
-    if [ -f "$AVRCP_UNIT" ]; then
-        systemctl enable jvc2mqtt-radio-avrcp
-        systemctl restart jvc2mqtt-radio-avrcp
-    fi
-else
-    rm_avrcp_unit
-    if [ -f "$RADIO_UNIT" ]; then
-        systemctl disable --now jvc2mqtt-radio-link 2>/dev/null || true
-        rm -f "$RADIO_UNIT"
-        systemctl daemon-reload
-        systemctl disable --now squeezelite bluealsa 2>/dev/null || true
-        rm -f "$SQ_ORDER_DROPIN"
-        systemctl daemon-reload
+    if dpkg -s squeezelite >/dev/null 2>&1; then
+        systemctl disable --now squeezelite 2>/dev/null || true
         [ -f "$SQ_DEFAULTS.dietpi-orig" ] && mv -f "$SQ_DEFAULTS.dietpi-orig" "$SQ_DEFAULTS"
+        warn "Squeezelite is stopped and disabled. Remove it with  apt-get purge squeezelite  if nothing else uses it."
     fi
-    rm -rf "$APP_DIR/radio"
+    systemctl disable --now bluealsa-aplay bluealsa 2>/dev/null || true
+fi
+rm -rf "$APP_DIR/radio" "$OLD_APP_DIR/jvc" "$OLD_APP_DIR/radio"
+if [ -f "$OLD_HA_TOKEN_FILE" ]; then
+    rm -f "$OLD_HA_TOKEN_FILE"
+    warn "Deleted $OLD_HA_TOKEN_FILE (the Home Assistant token the track display used)."
+    warn "Revoke it in Home Assistant: your profile → Security → Long-lived access tokens."
 fi
 
-# ─── 6. The jvc2mqtt bridge (radio settings ↔ Home Assistant over MQTT) ──────
+# ─── 5. The jvc2mqtt bridge (radio settings ↔ Home Assistant over MQTT) ──────
 BRIDGE_UNIT=/etc/systemd/system/jvc2mqtt.service
 if on ENABLE_BRIDGE; then
     say "Setting up the jvc2mqtt bridge"
@@ -497,7 +331,7 @@ else
     rm -rf "$APP_DIR/bridge"
 fi
 
-# ─── 7. Convenience commands ──────────────────────────────────────────────────
+# ─── 6. Convenience commands ──────────────────────────────────────────────────
 install -m 755 "$SRC_DIR/install.sh" /usr/local/sbin/jvc2mqtt-install
 cat > /usr/local/bin/jvc2mqtt-check <<'EOF'
 #!/bin/sh
@@ -511,10 +345,6 @@ echo
 echo "Next steps"
 if [ -n "$JVC_MAC" ] && ! bluetoothctl info "$JVC_MAC" 2>/dev/null | grep -q 'Paired: yes'; then
     echo "  - Pair the radio: README.md \"1. Pair the computer with the radio\"."
-fi
-if on ENABLE_RADIO_AUDIO; then
-    echo "  - Music Assistant → Settings → Providers: add \"Squeezelite (slimproto)\"; the player"
-    echo "    \"$RADIO_AUDIO_NAME\" appears once the radio is on and connected."
 fi
 cat <<EOF
   - Talk to the radio:      jvc-probe talk --do "11 05 08"   (Vol+; stop the bridge first)

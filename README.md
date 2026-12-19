@@ -1,11 +1,10 @@
 # jvc2mqtt – JVC KD-SX38MBT car receiver ↔ Home Assistant
 
-Control a **JVC KD-SX38MBT** car receiver from Home Assistant, and play Music Assistant through it,
-over the receiver's Bluetooth. It runs on **any Linux box with Bluetooth in range of the radio**
-(Debian, DietPi, Raspberry Pi OS); the adapter is a setting (`BT_ADAPTER`). The first host is an
-Odroid C2 with a TP-Link UB500 dongle, whose board setup lives in
-[ODroid-C2-bluetooth-proxy](https://github.com/HomeAssDonkey/ODroid-C2-bluetooth-proxy); nothing here
-depends on it.
+Control a **JVC KD-SX38MBT** car receiver from Home Assistant over the receiver's Bluetooth. The
+bridge runs on **any Linux box with Bluetooth in range of the radio** (Debian, DietPi, Raspberry Pi OS;
+the adapter is a setting, `BT_ADAPTER`), or, as the Go version, on an **Echo with TECHO5**, which is
+where it runs now: the garage Echo plays Music Assistant to the radio
+([techo5-jvc-player](https://github.com/HomeAssDonkey/techo5-jvc-player)) and runs the bridge beside it.
 
 The radio accepts **one remote at a time**: while the bridge holds the link, the JVC Remote phone
 app can't connect (turn `switch.car_radio_remote_link` off to let it in).
@@ -14,10 +13,9 @@ app can't connect (turn `switch.car_radio_remote_link` off to let it in).
 |---|---|
 | **Protocol** of the JVC Remote app (Bluetooth Classic SPP) | Decoded: [`PROTOCOL.md`](PROTOCOL.md) |
 | **`jvc-probe`**: pair, scan, listen, and talk to the radio | Works (`talk` answers the hello, ACKs, sets the clock, sends commands) |
-| **Radio audio**: Music Assistant player through the radio (Squeezelite → BlueALSA → A2DP) | Works |
-| **Track display + buttons** (AVRCP player mirroring HA's `media_player`) | Being tested |
-| **`jvc2mqtt` bridge**: radio as HA entities over MQTT | Written, tested against a simulated radio; live test next |
-| **Go version of the bridge**: one program, also runs on an Echo with TECHO5 | Same as the Python bridge on the simulated radio; not run on the real one yet |
+| **Radio audio** and the radio's track display | Played by an Echo with [techo5-jvc-player](https://github.com/HomeAssDonkey/techo5-jvc-player), not by this repo (see [Radio audio](#radio-audio-music-assistant-through-the-radio)) |
+| **`jvc2mqtt` bridge**: radio as HA entities over MQTT | Tested against a simulated radio |
+| **Go version of the bridge**: one program, also runs on an Echo with TECHO5 | Same as the Python bridge on the simulated radio; **runs on the real radio** from the garage Echo since 2026-12-18 |
 
 ## The Go version of the bridge
 
@@ -26,9 +24,9 @@ can't, such as an Echo running [TECHO5](https://github.com/HuskerMinion/techo5).
 file and makes the same entities, so Home Assistant can't tell which one is running. Run only one at a
 time: the radio takes one remote.
 
-The Python bridge is still the one `install.sh` sets up. The Go one doesn't do the radio audio or the
-track display; on an Echo, [techo5-speaker-player](https://github.com/HomeAssDonkey/techo5-jvc-player)
-plays to the radio, and starts this bridge whenever the radio connects.
+The Python bridge is the one `install.sh` sets up on a Linux host. On an Echo,
+[techo5-jvc-player](https://github.com/HomeAssDonkey/techo5-jvc-player) plays to the radio (and shows the
+track on its display), and starts this bridge whenever the radio connects. That is how the garage radio runs.
 
 **Get it:** GitHub → **Actions** → newest **Go bridge** → **Artifacts** → `jvc2mqtt`. `jvc2mqtt-arm` is for
 an Echo, `jvc2mqtt-arm64` for an Odroid C2. Or build it: `./build.sh`.
@@ -44,7 +42,7 @@ scp -O config/jvc2mqtt.conf.example root@ECHO-IP:/data/speaker-player/jvc2mqtt/j
 ```sh
 cd /data/speaker-player/jvc2mqtt
 chmod 755 jvc2mqtt
-vi jvc2mqtt.conf                 # JVC_MAC, MQTT_HOST, MQTT_USER
+vi jvc2mqtt.conf                 # JVC_MAC, BT_ADAPTER="hci0", MQTT_HOST (HA's address), MQTT_USER
 cat > mqtt-password              # the MQTT password, then Ctrl-D
 chmod 600 mqtt-password jvc2mqtt.conf
 ```
@@ -55,7 +53,9 @@ Then in the radio's file under `/data/speaker-player/speakers/`:
 SPEAKER_WITH="JVC2MQTT_CONF=/data/speaker-player/jvc2mqtt/jvc2mqtt.conf JVC2MQTT_STATE=/data/speaker-player/jvc2mqtt/state.json /data/speaker-player/jvc2mqtt/jvc2mqtt"
 ```
 
-and `/data/speaker-player/speaker.sh restart`. Stop the bridge on the Odroid first (`systemctl stop jvc2mqtt`).
+and `/data/speaker-player/speaker.sh restart`. If another host ran the bridge before, turn it off there first
+(`ENABLE_BRIDGE="0"`, then `jvc2mqtt-install`): the radio takes one remote. The speaker player's log
+(`/data/speaker-player/speaker.sh log`) then shows `MQTT connected` and `radio connected`.
 
 | Setting | Default | |
 |---|---|---|
@@ -80,11 +80,8 @@ Over SSH use `ssh -t` so it can ask its questions:
 
 ```
 Radio's Bluetooth address (bluetoothctl devices) [88:E0:34:B7:98:6C]
-Play Music Assistant through the radio over Bluetooth? [Y/n]
-  Player name in Music Assistant (no spaces) [Car-Radio]
-  Home Assistant address (empty = http://homeassistant.local:8123) []
-  ...Home Assistant long-lived access token
 Run the jvc2mqtt bridge (radio settings as Home Assistant entities over MQTT)? [y/N]
+  Home Assistant address, e.g. http://192.168.1.3:8123 ... []
   MQTT broker (empty = Home Assistant's host) []
   MQTT user / password
 ```
@@ -101,16 +98,8 @@ jvc2mqtt-install --configure      # change the answers
 jvc2mqtt-install                  # pull the latest version and re-apply
 ```
 
-**Moving from the Odroid repo:** these parts used to be installed by ODroid-C2-bluetooth-proxy
-(`ENABLE_JVC_TOOLS`, `ENABLE_RADIO_AUDIO`). The first run here takes over: it copies those settings and
-the HA token into `/etc/jvc2mqtt/`, removes them from `/etc/odroid-ha/odroid-ha.conf`, and replaces the
-`odroid-ha-radio-*` services with `jvc2mqtt-radio-*`.
-
 **The radio's clock** is set from this computer's local time on every connect (and hourly by the
 bridge), so the time zone must be right (`timedatectl`; on the Odroid, `TIMEZONE` in its config).
-
-**Moving to another host:** install there, pair the radio with it, and set `SQUEEZELITE_MAC` to the
-old player ID (`jvc2mqtt-check` shows it) so Music Assistant keeps the same player.
 
 ## 1. Pair the computer with the radio
 
@@ -175,17 +164,14 @@ log**, Bluetooth off/on, capture, then `adb bugreport` and open `btsnoop_hci.log
 
 ## Radio audio (Music Assistant through the radio)
 
-Squeezelite plays into BlueALSA, which streams A2DP to the radio. `jvc2mqtt-radio-link` reconnects the
-radio's audio whenever it comes back (car started; about 18 s after the radio is on). In Music Assistant:
-**Settings → Providers → add "Squeezelite (slimproto)"**; the player (`Car-Radio`) appears once the radio
-is connected, and HA gets `media_player.car_radio`.
+The radio's music isn't played from this repo any more. An **Echo running TECHO5** plays it with
+[techo5-jvc-player](https://github.com/HomeAssDonkey/techo5-jvc-player), a Music Assistant (Sendspin)
+player for one Bluetooth speaker, and runs the Go bridge beside it ([above](#the-go-version-of-the-bridge)), so
+the radio's audio and its controls are always on the same device. That player also shows the track on the
+radio's display and takes its buttons.
 
-With a Home Assistant token, `jvc2mqtt-radio-avrcp` also registers a Bluetooth media player, so the
-radio's display shows the play state and track, and its play/pause/next/previous buttons control the
-HA `media_player`. Without a token the radio shows STOP. While Music Assistant is stopped, the radio
-shows `RADIO_IDLE_TEXT` instead of STOP (`RADIO_IDLE_STATUS`; which status makes the radio show the
-text is still being tried). Button presses are sent to HA without
-waiting for its reply; while HA is still busy with two presses, further ones are dropped, not queued.
+(Until 2026-12 this repo played to the radio itself, with Squeezelite → BlueALSA → A2DP and an AVRCP player
+that followed Home Assistant. `install.sh` removes those from a host that still has them.)
 
 **The player's volume = the radio's volume.** Music Assistant can set the radio's own volume instead of
 turning down the audio it sends. It sends 0 … 100, so use the percent entity, not
@@ -201,9 +187,6 @@ the radio's loudest (50, or 30 on Low Power).
 **Sound settings for radio playback are made on the radio** (the bridge's EQ, loudness, bass,
 fader/balance entities), not with Music Assistant's DSP: MA restarts playback on every DSP change.
 
-Skips at the start of playback are most likely Squeezelite underruns while the A2DP stream starts;
-`SQUEEZELITE_BUFFER` (`-b`) and `SQUEEZELITE_ALSA` (`-a`) set bigger buffers (untested).
-
 ## Settings (`/etc/jvc2mqtt/jvc2mqtt.conf`)
 
 | Key | Default | Meaning |
@@ -211,17 +194,7 @@ Skips at the start of playback are most likely Squeezelite underruns while the A
 | `JVC_MAC` | empty | The radio's Bluetooth address (asked by `--configure`) |
 | `JVC_CHANNEL` | `16` | RFCOMM channel of the JVC Remote (SPP) service |
 | `BT_ADAPTER` | `hci0` | Bluetooth adapter that talks to the radio: its name or its address (`bluetoothctl list`). Use the address if there is more than one adapter, since the numbers can change |
-| `ENABLE_RADIO_AUDIO` | `1` | Music Assistant player that plays through the radio |
-| `RADIO_AUDIO_NAME` | `Car-Radio` | Player name in Music Assistant |
-| `RADIO_AUDIO_SERVER` | empty (auto) | Music Assistant host, if auto-discovery fails |
-| `RADIO_RECONNECT_SECONDS` | `15` | Retry interval while the radio is off |
-| `SQUEEZELITE_BUFFER` | `4096:8192` | Squeezelite `-b` stream:output buffer (KB); empty = Squeezelite's default |
-| `SQUEEZELITE_ALSA` | `200:4` | Squeezelite `-a` BlueALSA buffer (ms):periods; empty = default (40:4) |
-| `SQUEEZELITE_MAC` | empty | Player MAC = Music Assistant player ID; pin it when moving hosts |
-| `RADIO_IDLE_STATUS` | `paused` | What the radio is told while MA is stopped: `stopped` (shows STOP), `paused`, `playing` |
-| `RADIO_IDLE_TEXT` | `Music Assistant` | Title shown while stopped (with `paused`/`playing`); empty = none |
-| `RADIO_HA_ENTITY` | empty (`media_player.<name>`) | HA media_player the radio's display and buttons follow. Needs the HA token `--configure` asks for (kept in `/etc/jvc2mqtt/ha-token`, mode 600, never in the config) |
-| `HA_API_URL` | empty (`http://homeassistant.local:8123`) | Home Assistant base URL for the API, e.g. `http://192.168.1.3:8123` |
+| `HA_API_URL` | empty | Home Assistant's address, e.g. `http://192.168.1.3:8123`; its host is the MQTT broker when `MQTT_HOST` is empty |
 | `ENABLE_BRIDGE` | `0` | The jvc2mqtt bridge (asked by `--configure`) |
 | `MQTT_HOST` / `MQTT_PORT` | empty (the host in `HA_API_URL`, else `homeassistant.local`) / `1883` | MQTT broker (the Mosquitto app) |
 | `MQTT_USER` | empty | MQTT user; the password is kept in `/etc/jvc2mqtt/mqtt-password` (mode 600), never in the config |
@@ -252,5 +225,4 @@ The ranges of fader/balance and the EQ bands' layout are still to be confirmed l
 (`jvc-tests balance`). Stop the bridge before using `jvc-probe` or `jvc-tests`
 (`systemctl stop jvc2mqtt`), since only one remote can talk to the radio.
 
-The Music Assistant player for the radio is `media_player.car_radio` (MA player ID = Squeezelite's
-MAC, shown by `jvc2mqtt-check`).
+The Music Assistant player for the radio is the Echo's (`GarageRadio`), not this repo's.
