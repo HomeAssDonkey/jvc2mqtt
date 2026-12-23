@@ -31,8 +31,8 @@ MQTT_PORT="1883"
 # The password is asked by --configure and kept in /etc/jvc2mqtt/mqtt-password
 # (mode 600), never in this file.
 MQTT_USER=""
-# Entity IDs are <domain>.<RADIO_ENTITY_PREFIX>_<setting>, e.g. number.car_radio_volume
-RADIO_ENTITY_PREFIX="car_radio"
+# Entity IDs are <domain>.<RADIO_ENTITY_PREFIX>_<setting>, e.g. number.jvc_radio_volume
+RADIO_ENTITY_PREFIX="jvc_radio"
 # Topic prefixes
 MQTT_PREFIX="jvc2mqtt"
 HA_DISCOVERY_PREFIX="homeassistant"

@@ -48,7 +48,7 @@ load_conf() {
     if [ -r "$CONF" ]; then . "$CONF"; fi
     : "${JVC_MAC:=}" "${JVC_CHANNEL:=16}" "${BT_ADAPTER:=hci0}"
     : "${ENABLE_BRIDGE:=0}" "${MQTT_HOST:=}" "${MQTT_PORT:=1883}" "${MQTT_USER:=}"
-    : "${RADIO_ENTITY_PREFIX:=car_radio}"
+    : "${RADIO_ENTITY_PREFIX:=jvc_radio}"
 }
 on() { [ "${!1:-0}" = "1" ]; }
 # Prints "hciN ADDRESS" for BT_ADAPTER, which is a name (hci0) or the adapter's own address

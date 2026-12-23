@@ -16,7 +16,7 @@ MQTT_HOST="127.0.0.1"
 MQTT_PORT="$MQ"
 C
 CGO_ENABLED=0 go build -mod=vendor -o "$T/jvc2mqtt" ./cmd/jvc2mqtt
-B=jvc2mqtt/car_radio
+B=jvc2mqtt/jvc_radio
 
 one() {
 	name=$1 port=$3
