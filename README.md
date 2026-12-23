@@ -61,7 +61,7 @@ and `/data/speaker-player/speaker.sh restart`. If another host ran the bridge be
 |---|---|---|
 | `JVC2MQTT_CONF` | `/etc/jvc2mqtt/jvc2mqtt.conf` | the settings file |
 | `JVC2MQTT_MQTT_PASSWORD` | `mqtt-password` beside it | the MQTT password file |
-| `JVC2MQTT_STATE` | `/var/lib/jvc2mqtt/state.json` | remembers the Remote link switch |
+| `JVC2MQTT_STATE` | `/var/lib/jvc2mqtt/state.json` | remembers the Remote link and Keep on BT audio switches |
 
 **Tests:** `go test ./...`, and `test/compare.sh` runs both bridges against a simulated radio
 (`test/fake_radio.py`) and a local Mosquitto and checks they send exactly the same.
@@ -219,6 +219,7 @@ and hourly, and creates these entities through MQTT Discovery (device **Car Radi
 | `select.car_radio_source` | AUX, AM, FM, BT audio; `11 01` |
 | `sensor.car_radio_tuner`, `_rds`, `_title`, `_artist` | notifications |
 | `switch.car_radio_remote_link` | off = let go of the radio so the JVC Remote app can connect |
+| `switch.car_radio_keep_bt` | **Keep on BT audio**: on = whenever the radio is on AUX, AM or FM (picked on the radio or in Home Assistant), the bridge puts it back on BT audio about a second later; also on every connect. If the radio won't stay there it tries less often, down to once a minute. Off by default, remembered across restarts |
 | `binary_sensor.car_radio_connected` | link up |
 
 The ranges of fader/balance and the EQ bands' layout are still to be confirmed live
