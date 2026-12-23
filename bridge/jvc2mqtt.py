@@ -9,7 +9,8 @@ link drops, and maps MQTT Discovery entities to the radio's settings:
   bass boost, bass extend, source; plus status sensors (source, tuner, RDS, track).
 
 The radio takes one remote at a time. The "Remote link" switch lets go of it so
-the JVC Remote phone app can connect; turn it back on to take it again.
+the JVC Remote phone app can connect; turn it back on to take it again. The "Keep on BT
+audio" switch puts the radio back on BT audio whenever it is on another source.
 
 Settings: /etc/jvc2mqtt/jvc2mqtt.conf. MQTT password: /etc/jvc2mqtt/mqtt-password
 (mode 600, never in the config). Run by jvc2mqtt.service.
@@ -39,6 +40,9 @@ STATE_FILE = "/var/lib/jvc2mqtt/state.json"
 CLOCK_EVERY = 3600          # re-set the radio's clock (drift, DST)
 EQ_SAVE_DELAY = 1.0         # band edits are gathered, then saved together (one 3d 05)
 VOLUME_STEP_WAIT = 1.0      # wait for the radio's 12 04 after each Vol± key
+BT_AUDIO = P.SOURCES[(0x06, 0x14)]
+KEEP_BT_CONNECT_WAIT = 2.0  # a source select too soon after the handshake is ignored
+KEEP_BT_MAX_WAIT = 60       # longest wait between tries when the radio won't stay on BT audio
 VOLUME_MAX = 50             # the radio's top (AMP GAIN High Power; Low Power stops it at 30 itself)
 
 
@@ -242,7 +246,13 @@ class Bridge:
         self.eq = None                # jvcproto.EqBands
         self.eq_dirty_at = None
         self.link = None
-        self.link_enabled = self._load_state().get("link", True)
+        state = self._load_state()
+        self.link_enabled = state.get("link", True)
+        self.keep_bt = state.get("keep_bt", False)
+        self.source = None            # as reported on this link; None: the radio hasn't said
+        self.keep_at = None           # when to put the radio back on BT audio
+        self.keep_tries = 0
+        self.bt_since = None          # when it last went to BT audio
         self.stop = threading.Event()
         self.rds = ""
 
@@ -261,7 +271,7 @@ class Bridge:
         try:
             os.makedirs(os.path.dirname(STATE_FILE), exist_ok=True)
             with open(STATE_FILE, "w") as f:
-                json.dump({"link": self.link_enabled}, f)
+                json.dump({"link": self.link_enabled, "keep_bt": self.keep_bt}, f)
         except OSError as e:
             log(f"can't save {STATE_FILE}: {e}")
 
@@ -299,6 +309,8 @@ class Bridge:
         add("title", "sensor", "Track title", settable=False, icon="mdi:music")
         add("artist", "sensor", "Track artist", settable=False, icon="mdi:account-music")
         add("remote_link", "switch", "Remote link", radio=False, icon="mdi:bluetooth-connect",
+            entity_category="config")
+        add("keep_bt", "switch", "Keep on BT audio", radio=False, icon="mdi:bluetooth-audio",
             entity_category="config")
         add("connected", "binary_sensor", "Connected", settable=False, radio=False,
             device_class="connectivity", entity_category="diagnostic")
@@ -354,6 +366,7 @@ class Bridge:
         for k, v in list(self.state.items()):
             client.publish(f"{self.base}/{k}", v, retain=True)
         self.publish("remote_link", "ON" if self.link_enabled else "OFF")
+        self.publish("keep_bt", "ON" if self.keep_bt else "OFF")
         self.publish("connected", "ON" if self.link else "OFF")
 
     def _on_message(self, client, userdata, msg):
@@ -408,7 +421,9 @@ class Bridge:
         elif k == (0x12, 0x02):
             self._eq_name(P.ascii_field(p))
         elif k == (0x12, 0x01) and len(p) >= 3:
-            self.publish("source", P.SOURCES.get((p[1], p[2]), f"{p[1]:02x} {p[2]:02x}"))
+            self.source = P.SOURCES.get((p[1], p[2]), f"{p[1]:02x} {p[2]:02x}")
+            self.publish("source", self.source)
+            self._source_changed()
             if len(p) > 4:
                 self._eq_name(P.ascii_field(p, 4))
         elif k == (0x8C, 0x01) and len(p) == 4:
@@ -457,6 +472,36 @@ class Bridge:
         elif cmd == 0x40 and p:
             self.publish("bass_extend", "ON" if p[0] else "OFF")
 
+    # ── keep on BT audio ─────────────────────────────────────────────────────
+    def _keep_wanted(self):
+        """On a source to leave, or one the radio hasn't told us (it only reports changes). A source
+        we don't know is left alone: it may be the radio's own (standby, a call)."""
+        return self.keep_bt and self.source != BT_AUDIO and (
+            self.source is None or self.source in P.SOURCES.values())
+
+    def _keep_wait(self):
+        return min(KEEP_BT_MAX_WAIT, 2 ** self.keep_tries)
+
+    def _source_changed(self):
+        now = time.monotonic()
+        if self.source == BT_AUDIO:
+            self.bt_since = now
+        if not self._keep_wanted():
+            self.keep_at = None
+        elif self.keep_at is None:
+            if self.bt_since is not None and now - self.bt_since > KEEP_BT_MAX_WAIT:
+                self.keep_tries = 0     # it stayed there; a new change, not the radio refusing
+            self.keep_at = now + self._keep_wait()
+
+    def keep_on_bt(self):
+        """Select BT audio; try again, less and less often, while the radio reports another source."""
+        self.keep_at = None
+        self.keep_tries += 1
+        log(f"putting the radio back on {BT_AUDIO} (was {self.source or 'not reported'})")
+        self.link.request(0x11, 0x01, bytes([0x06, 0x14]))
+        if self.source is not None and self._keep_wanted():
+            self.keep_at = time.monotonic() + self._keep_wait()
+
     def read_settings(self):
         """Ask for every setting; returns how many the radio answered."""
         answered = 0
@@ -482,6 +527,13 @@ class Bridge:
             if not self.link_enabled and self.link:
                 log("remote link released (for the JVC Remote app)")
                 raise LinkDown("released")
+            return
+        if key == "keep_bt":
+            self.keep_bt = val.upper() == "ON"
+            self._save_state()
+            self.publish("keep_bt", "ON" if self.keep_bt else "OFF")
+            self.keep_tries = 0
+            self.keep_at = time.monotonic() if self._keep_wanted() else None
             return
         if not self.link:
             return   # entities are unavailable while the radio is away
@@ -569,6 +621,7 @@ class Bridge:
 
     def session(self, sock):
         self.link = RadioLink(sock, self.on_frame)
+        self.source, self.keep_at, self.keep_tries, self.bt_since = None, None, 0, None
         try:
             end = time.monotonic() + 5
             while not self.link.hello and time.monotonic() < end:
@@ -585,6 +638,7 @@ class Bridge:
             self.publish("radio", "online", raw=True)
             self.publish("connected", "ON")
             log("radio connected")
+            self.keep_at = time.monotonic() + KEEP_BT_CONNECT_WAIT if self._keep_wanted() else None
             next_clock = time.monotonic() + CLOCK_EVERY
             while not self.stop.is_set():
                 try:
@@ -595,6 +649,8 @@ class Bridge:
                     pass
                 if self.eq_dirty_at and time.monotonic() - self.eq_dirty_at > EQ_SAVE_DELAY:
                     self.save_eq()
+                if self.keep_at is not None and time.monotonic() >= self.keep_at:
+                    self.keep_on_bt()
                 if time.monotonic() > next_clock:
                     self.set_clock()
                     next_clock = time.monotonic() + CLOCK_EVERY
@@ -638,7 +694,7 @@ class Bridge:
         self.mqtt.loop_stop()
 
     def _idle(self, seconds):
-        """Wait, but still take commands (only remote_link matters while offline)."""
+        """Wait, but still take commands (only the bridge's own switches matter while offline)."""
         end = time.monotonic() + seconds
         while not self.stop.is_set() and time.monotonic() < end:
             try:
@@ -652,6 +708,8 @@ class Bridge:
                     pass
                 if self.link_enabled:
                     return
+            elif key == "keep_bt":
+                self.handle(key, val)
 
 
 def main():

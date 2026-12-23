@@ -33,6 +33,10 @@ const (
 	volumeStepWait = time.Second // wait for the radio's 12 04 after each Vol± key
 	VolumeMax      = 50          // the radio's top (AMP GAIN High Power; Low Power stops it at 30)
 	connectTimeout = 8 * time.Second
+
+	btAudio           = "BT audio"
+	keepBTConnectWait = 2 * time.Second // a source select too soon after the handshake is ignored
+	keepBTMaxWait     = time.Minute     // longest wait between tries when the radio won't stay on BT audio
 )
 
 // PercentToVolume maps 0–100 to the radio's 0–VolumeMax; any percent above 0 is at least the first step.
@@ -91,6 +95,7 @@ type Bridge struct {
 	percentAsked *int // newest volume_percent asked for, shown as asked
 	linkUp       atomic.Bool
 	linkEnabled  atomic.Bool
+	keepBT       atomic.Bool
 
 	// The session's own, touched only on its goroutine.
 	link           *link
@@ -100,6 +105,10 @@ type Bridge struct {
 	fb             *[2]int
 	eq             *jvc.EQ
 	eqDirtyAt      time.Time
+	source         string    // as reported on this link; "": the radio hasn't said
+	keepAt         time.Time // when to put the radio back on BT audio; zero: no need
+	keepTries      int
+	btSince        time.Time // when it last went to BT audio
 }
 
 var objRE = regexp.MustCompile(`[^a-z0-9_]`)
@@ -126,7 +135,7 @@ func New(paths Paths, dial Dialer) (*Bridge, error) {
 	b.uid = "jvc2mqtt_" + strings.ToLower(strings.ReplaceAll(b.mac, ":", ""))
 	host, _ := os.Hostname()
 	b.client = "jvc2mqtt-" + host
-	b.linkEnabled.Store(b.loadState())
+	b.loadState()
 	b.makeEntities()
 	b.mq = b.mqttClient()
 	return b, nil
@@ -134,20 +143,23 @@ func New(paths Paths, dial Dialer) (*Bridge, error) {
 
 // ── persistent bits ─────────────────────────────────────────────────────────
 
-func (b *Bridge) loadState() bool {
-	var s struct {
-		Link *bool `json:"link"`
+type savedState struct {
+	Link   bool `json:"link"`
+	KeepBT bool `json:"keep_bt"`
+}
+
+func (b *Bridge) loadState() {
+	s := savedState{Link: true}
+	if raw, err := os.ReadFile(b.paths.State); err == nil && json.Unmarshal(raw, &s) != nil {
+		s = savedState{Link: true}
 	}
-	raw, err := os.ReadFile(b.paths.State)
-	if err != nil || json.Unmarshal(raw, &s) != nil || s.Link == nil {
-		return true
-	}
-	return *s.Link
+	b.linkEnabled.Store(s.Link)
+	b.keepBT.Store(s.KeepBT)
 }
 
 func (b *Bridge) saveState() {
 	_ = os.MkdirAll(filepath.Dir(b.paths.State), 0o755)
-	raw, _ := json.Marshal(map[string]bool{"link": b.linkEnabled.Load()})
+	raw, _ := json.Marshal(savedState{b.linkEnabled.Load(), b.keepBT.Load()})
 	if err := os.WriteFile(b.paths.State, raw, 0o644); err != nil {
 		log.Printf("can't save %s: %v", b.paths.State, err)
 	}
@@ -194,6 +206,7 @@ func (b *Bridge) makeEntities() {
 	add("title", "sensor", "Track title", false, true, m{"icon": "mdi:music"})
 	add("artist", "sensor", "Track artist", false, true, m{"icon": "mdi:account-music"})
 	add("remote_link", "switch", "Remote link", true, false, m{"icon": "mdi:bluetooth-connect", "entity_category": "config"})
+	add("keep_bt", "switch", "Keep on BT audio", true, false, m{"icon": "mdi:bluetooth-audio", "entity_category": "config"})
 	add("connected", "binary_sensor", "Connected", false, false, m{"device_class": "connectivity",
 		"entity_category": "diagnostic"})
 	for i := range b.entities {
@@ -271,6 +284,7 @@ func (b *Bridge) onConnect(c mqtt.Client) {
 		c.Publish(b.base+"/"+k, 0, true, vals[i])
 	}
 	b.publish("remote_link", onOff(b.linkEnabled.Load()))
+	b.publish("keep_bt", onOff(b.keepBT.Load()))
 	b.publish("connected", onOff(b.linkUp.Load()))
 }
 
@@ -374,7 +388,9 @@ func (b *Bridge) onFrame(f jvc.Frame) {
 				name = s.Name
 			}
 		}
+		b.source = name
 		b.publish("source", name)
+		b.sourceChanged()
 		if len(p) > 4 {
 			b.eqName(jvc.ASCIIField(p, 4))
 		}
@@ -442,6 +458,51 @@ func (b *Bridge) settingReply(cmd byte, p []byte) {
 	}
 }
 
+// ── keep on BT audio ────────────────────────────────────────────────────────
+
+// keepWanted: on a source to leave, or one the radio hasn't told us (it only reports changes). A source
+// we don't know is left alone: it may be the radio's own (standby, a call).
+func (b *Bridge) keepWanted() bool {
+	if !b.keepBT.Load() || b.source == btAudio {
+		return false
+	}
+	return b.source == "" || slices.ContainsFunc(jvc.Sources, func(s jvc.Source) bool { return s.Name == b.source })
+}
+
+func (b *Bridge) keepWait() time.Duration {
+	return min(keepBTMaxWait, time.Second<<min(b.keepTries, 10))
+}
+
+func (b *Bridge) sourceChanged() {
+	now := time.Now()
+	if b.source == btAudio {
+		b.btSince = now
+	}
+	if !b.keepWanted() {
+		b.keepAt = time.Time{}
+	} else if b.keepAt.IsZero() {
+		if !b.btSince.IsZero() && now.Sub(b.btSince) > keepBTMaxWait {
+			b.keepTries = 0 // it stayed there; a new change, not the radio refusing
+		}
+		b.keepAt = now.Add(b.keepWait())
+	}
+}
+
+// keepOnBT selects BT audio, and tries again, less and less often, while the radio reports another source.
+func (b *Bridge) keepOnBT() {
+	b.keepAt = time.Time{}
+	b.keepTries++
+	was := b.source
+	if was == "" {
+		was = "not reported"
+	}
+	log.Printf("putting the radio back on %s (was %s)", btAudio, was)
+	b.link.request(0x11, 0x01, []byte{0x06, 0x14}, nil)
+	if b.source != "" && b.keepWanted() {
+		b.keepAt = time.Now().Add(b.keepWait())
+	}
+}
+
 // readSettings asks for every setting and returns how many the radio answered.
 func (b *Bridge) readSettings() int {
 	answered := 0
@@ -482,6 +543,16 @@ func (b *Bridge) handle(key, val string) {
 		if !b.linkEnabled.Load() && b.link != nil {
 			log.Print("remote link released (for the JVC Remote app)")
 			panic(LinkDown{"released"})
+		}
+		return
+	}
+	if key == "keep_bt" {
+		b.keepBT.Store(strings.ToUpper(val) == "ON")
+		b.saveState()
+		b.publish("keep_bt", onOff(b.keepBT.Load()))
+		b.keepTries, b.keepAt = 0, time.Time{}
+		if b.keepWanted() {
+			b.keepAt = time.Now()
 		}
 		return
 	}
@@ -619,6 +690,7 @@ func (b *Bridge) setClock() {
 
 func (b *Bridge) session(ctx context.Context, c Conn) (err error) {
 	b.link = newLink(c, b.onFrame)
+	b.source, b.keepAt, b.keepTries, b.btSince = "", time.Time{}, 0, time.Time{}
 	defer func() {
 		if r := recover(); r != nil {
 			ld, ok := r.(LinkDown)
@@ -655,6 +727,10 @@ func (b *Bridge) session(ctx context.Context, c Conn) (err error) {
 	b.publishRaw("radio", "online")
 	b.publish("connected", "ON")
 	log.Print("radio connected")
+	b.keepAt = time.Time{}
+	if b.keepWanted() {
+		b.keepAt = time.Now().Add(keepBTConnectWait)
+	}
 	nextClock := time.Now().Add(clockEvery)
 	for ctx.Err() == nil {
 		select {
@@ -665,6 +741,9 @@ func (b *Bridge) session(ctx context.Context, c Conn) (err error) {
 		}
 		if !b.eqDirtyAt.IsZero() && time.Since(b.eqDirtyAt) > eqSaveDelay {
 			b.saveEQ()
+		}
+		if !b.keepAt.IsZero() && !time.Now().Before(b.keepAt) {
+			b.keepOnBT()
 		}
 		if time.Now().After(nextClock) {
 			b.setClock()
@@ -706,7 +785,7 @@ func (b *Bridge) Run(ctx context.Context) {
 	b.mq.Disconnect(500)
 }
 
-// idle waits, but still takes commands: only remote_link matters while the radio is away.
+// idle waits, but still takes commands: only the bridge's own switches matter while the radio is away.
 func (b *Bridge) idle(ctx context.Context, d time.Duration) {
 	timer := time.NewTimer(d)
 	defer timer.Stop()
@@ -717,6 +796,9 @@ func (b *Bridge) idle(ctx context.Context, d time.Duration) {
 		case <-timer.C:
 			return
 		case c := <-b.cmds:
+			if c.key == "keep_bt" {
+				b.handle(c.key, c.val)
+			}
 			if c.key != "remote_link" {
 				continue
 			}

@@ -42,8 +42,12 @@ one() {
 	p bass_extend ON
 	p source "BT audio"
 	p volume nonsense
+	p keep_bt ON 2        # already on BT audio: nothing to send
+	p source FM 4         # goes back to BT audio
 	p remote_link OFF 2
-	p remote_link ON 8
+	p remote_link ON 10   # the source isn't reported on connect: selected once
+	p keep_bt OFF
+	p source AM 4         # stays
 	kill $BR; wait $BR 2>/dev/null || true
 	sleep 0.5
 	kill $SUB $RADIO

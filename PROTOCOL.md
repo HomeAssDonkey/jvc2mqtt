@@ -102,6 +102,8 @@ must reconnect and redo the handshake.
 Radio confirms with `12 01 [x src_hi src_lo 01 <EQ name, 10 chars>]` (the EQ preset is per source).
 A source select sent while the radio is still sending its handshake replies (the `5b 30` source list) is
 silently ignored; wait until the handshake has finished (~5 s after connecting works).
+The radio sends `12 01` only when the source changes, not on connect (seen 2026-12-17 to 19: connected for
+hours with no source reported).
 Leaving BT audio makes the radio send AVRCP Pause, and coming back sends Play.
 
 ## Radio → phone notifications

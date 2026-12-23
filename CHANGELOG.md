@@ -4,6 +4,8 @@ Newest first.
 
 ## Unreleased
 
+- **New switch, Keep on BT audio** (`switch.<prefix>_keep_bt`, so `switch.jvc_radio_keep_bt` in the garage). While it is on, the bridge puts the radio back on BT audio about a second after it goes to AUX, AM or FM, and selects BT audio once each time it connects. Off at first, and remembered across restarts. If the radio won't stay on BT audio, the bridge tries less and less often, down to once a minute. In both bridges; tested against the simulated radio, not the real one yet.
+  After merging: put the new `jvc2mqtt-arm` (GitHub → Actions → newest **Go bridge** → Artifacts) on the GarageEcho, then turn on the switch on the Car Radio device in Home Assistant.
 - The pull request rules in `CLAUDE.md` are now the same in all of Adam's repos: every PR aims at `main`, stays a draft until it is done and tested, and goes back to draft (with a comment saying why) before it is changed. So: merge only PRs that aren't drafts. Nothing in the project itself changed.
   After merging: nothing to do.
 - CLAUDE.md: the GarageEcho now starts the speaker player and the bridge at boot (`rc.local`), and the radio's STOP display and timing are being fixed in techo5-jvc-player. Nothing to do.

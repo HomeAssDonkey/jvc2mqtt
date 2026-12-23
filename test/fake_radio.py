@@ -112,7 +112,7 @@ class Radio:
 
     def status(self):
         self.reply(0x12, 0x04, bytes([self.volume]))
-        self.reply(0x12, 0x01, bytes([0, *self.source, 1]) + P.EQ_PRESETS[self.preset].ljust(10).encode())
+        # No 12 01: the real radio only reports its source when it changes.
         self.send(0x16, 0x8C, 0x01, bytes([2, 0, 0x24, 0xFE]))
         self.send(0x16, 0x5C, 0x20, b"\x08RADIO 1 ")
         self.send(0x4C, 0x5B, 0x80, bytes(18) + "Song \u00e9".encode())
