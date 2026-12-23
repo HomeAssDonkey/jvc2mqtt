@@ -130,7 +130,7 @@ func New(paths Paths, dial Dialer) (*Bridge, error) {
 	b.reconnect = time.Duration(max(5, r)) * time.Second
 	b.prefix = strings.Trim(c.Get("MQTT_PREFIX", "jvc2mqtt"), "/")
 	b.disc = strings.Trim(c.Get("HA_DISCOVERY_PREFIX", "homeassistant"), "/")
-	b.obj = objRE.ReplaceAllString(strings.ToLower(c.Get("RADIO_ENTITY_PREFIX", "car_radio")), "_")
+	b.obj = objRE.ReplaceAllString(strings.ToLower(c.Get("RADIO_ENTITY_PREFIX", "jvc_radio")), "_")
 	b.base = b.prefix + "/" + b.obj
 	b.uid = "jvc2mqtt_" + strings.ToLower(strings.ReplaceAll(b.mac, ":", ""))
 	host, _ := os.Hostname()
@@ -217,7 +217,7 @@ func (b *Bridge) makeEntities() {
 func (b *Bridge) entityID(e *entity) string { return e.comp + "." + b.obj + "_" + e.key }
 
 func (b *Bridge) discovery() {
-	dev := map[string]any{"identifiers": []string{b.uid}, "name": "Car Radio", "manufacturer": "JVC",
+	dev := map[string]any{"identifiers": []string{b.uid}, "name": "JVC Radio", "manufacturer": "JVC",
 		"model": "KD-SX38MBT", "connections": [][]string{{"bluetooth", strings.ToLower(b.mac)}}}
 	for i := range b.entities {
 		e := &b.entities[i]

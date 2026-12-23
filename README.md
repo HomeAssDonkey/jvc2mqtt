@@ -7,7 +7,7 @@ where it runs now: the garage Echo plays Music Assistant to the radio
 ([techo5-jvc-player](https://github.com/HomeAssDonkey/techo5-jvc-player)) and runs the bridge beside it.
 
 The radio accepts **one remote at a time**: while the bridge holds the link, the JVC Remote phone
-app can't connect (turn `switch.car_radio_remote_link` off to let it in).
+app can't connect (turn `switch.jvc_radio_remote_link` off to let it in).
 
 | Part | Status |
 |---|---|
@@ -175,7 +175,7 @@ that followed Home Assistant. `install.sh` removes those from a host that still 
 
 **The player's volume = the radio's volume.** Music Assistant can set the radio's own volume instead of
 turning down the audio it sends. It sends 0 … 100, so use the percent entity, not
-`number.car_radio_volume` (0 … 50, where 40 % would come out as 80 %). In Music Assistant:
+`number.jvc_radio_volume` (0 … 50, where 40 % would come out as 80 %). In Music Assistant:
 
 1. *Settings → Providers → Home Assistant → Player Volume Control entities*: add
    `number.<prefix>_volume_percent`.
@@ -198,29 +198,29 @@ fader/balance entities), not with Music Assistant's DSP: MA restarts playback on
 | `ENABLE_BRIDGE` | `0` | The jvc2mqtt bridge (asked by `--configure`) |
 | `MQTT_HOST` / `MQTT_PORT` | empty (the host in `HA_API_URL`, else `homeassistant.local`) / `1883` | MQTT broker (the Mosquitto app) |
 | `MQTT_USER` | empty | MQTT user; the password is kept in `/etc/jvc2mqtt/mqtt-password` (mode 600), never in the config |
-| `RADIO_ENTITY_PREFIX` | `car_radio` | Entity IDs are `<domain>.<prefix>_<setting>` |
+| `RADIO_ENTITY_PREFIX` | `jvc_radio` | Entity IDs are `<domain>.<prefix>_<setting>` |
 | `MQTT_PREFIX` / `HA_DISCOVERY_PREFIX` | `jvc2mqtt` / `homeassistant` | Topic prefixes |
 
 ## Bridge (`jvc2mqtt.service`, `ENABLE_BRIDGE`)
 
 Keeps the RFCOMM link open (hello, ACKs, reconnect when it drops), sets the radio's clock on connect
-and hourly, and creates these entities through MQTT Discovery (device **Car Radio**):
+and hourly, and creates these entities through MQTT Discovery (device **JVC Radio**):
 
 | Entity | Radio side |
 |---|---|
-| `number.car_radio_volume` | 0 … 50, reported by `12 04`; set by stepping Vol+/Vol−. Shows the new value at once and the radio's real one when the steps finish; a newer value steers a run already going. The top is the radio's own AMP GAIN setting (Low Power stops at 30) |
-| `number.car_radio_volume_percent` | The same volume as 0 … 100 %, for Music Assistant (below) |
-| `number.car_radio_fader`, `number.car_radio_balance` | −15 … +15, + = front / right; get `3d 0b`, set `3d 0c` |
-| `select.car_radio_eq_preset` | 11 presets incl. USER; `3d 0e` / `3d 0f` |
-| `number.car_radio_eq_band_01` … `_13` | dB (62.5 Hz … 16 kHz), `3d 04` / `3d 05`; edits within 1 s are saved together |
-| `select.car_radio_loudness` | Off, Level 1–2; `3d 4c` / `3d 4d` |
-| `select.car_radio_bass_boost` | Off, Level 1–5; `3d 49` / `3d 4a` |
-| `switch.car_radio_bass_extend` | `3d 40` / `3d 41` |
-| `select.car_radio_source` | AUX, AM, FM, BT audio; `11 01` |
-| `sensor.car_radio_tuner`, `_rds`, `_title`, `_artist` | notifications |
-| `switch.car_radio_remote_link` | off = let go of the radio so the JVC Remote app can connect |
-| `switch.car_radio_keep_bt` | **Keep on BT audio**: on = whenever the radio is on AUX, AM or FM (picked on the radio or in Home Assistant), the bridge puts it back on BT audio about a second later; also on every connect. If the radio won't stay there it tries less often, down to once a minute. Off by default, remembered across restarts |
-| `binary_sensor.car_radio_connected` | link up |
+| `number.jvc_radio_volume` | 0 … 50, reported by `12 04`; set by stepping Vol+/Vol−. Shows the new value at once and the radio's real one when the steps finish; a newer value steers a run already going. The top is the radio's own AMP GAIN setting (Low Power stops at 30) |
+| `number.jvc_radio_volume_percent` | The same volume as 0 … 100 %, for Music Assistant (below) |
+| `number.jvc_radio_fader`, `number.jvc_radio_balance` | −15 … +15, + = front / right; get `3d 0b`, set `3d 0c` |
+| `select.jvc_radio_eq_preset` | 11 presets incl. USER; `3d 0e` / `3d 0f` |
+| `number.jvc_radio_eq_band_01` … `_13` | dB (62.5 Hz … 16 kHz), `3d 04` / `3d 05`; edits within 1 s are saved together |
+| `select.jvc_radio_loudness` | Off, Level 1–2; `3d 4c` / `3d 4d` |
+| `select.jvc_radio_bass_boost` | Off, Level 1–5; `3d 49` / `3d 4a` |
+| `switch.jvc_radio_bass_extend` | `3d 40` / `3d 41` |
+| `select.jvc_radio_source` | AUX, AM, FM, BT audio; `11 01` |
+| `sensor.jvc_radio_tuner`, `_rds`, `_title`, `_artist` | notifications |
+| `switch.jvc_radio_remote_link` | off = let go of the radio so the JVC Remote app can connect |
+| `switch.jvc_radio_keep_bt` | **Keep on BT audio**: on = whenever the radio is on AUX, AM or FM (picked on the radio or in Home Assistant), the bridge puts it back on BT audio about a second later; also on every connect. If the radio won't stay there it tries less often, down to once a minute. Off by default, remembered across restarts |
+| `binary_sensor.jvc_radio_connected` | link up |
 
 The ranges of fader/balance and the EQ bands' layout are still to be confirmed live
 (`jvc-tests balance`). Stop the bridge before using `jvc-probe` or `jvc-tests`

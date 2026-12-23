@@ -39,5 +39,5 @@ if got != want:
 print(f"{len(py)} retained topics, {len(rp)} radio commands each:", "SAME" if ok else "DIFFERENT OR WRONG")
 for k in ("volume", "volume_percent", "fader", "balance", "eq_preset", "eq_band_03", "eq_band_05", "loudness",
           "bass_boost", "bass_extend", "source", "tuner", "rds", "title", "artist", "remote_link", "keep_bt", "connected"):
-    print(f"  {k:15} {go.get('jvc2mqtt/car_radio/' + k)!r}")
+    print(f"  {k:15} {go.get('jvc2mqtt/jvc_radio/' + k)!r}")
 sys.exit(0 if ok else 1)

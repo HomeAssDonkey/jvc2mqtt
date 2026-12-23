@@ -232,7 +232,7 @@ class Bridge:
         self.reconnect = max(5, int(conf.get("RADIO_RECONNECT_SECONDS") or 15))
         self.prefix = (conf.get("MQTT_PREFIX") or "jvc2mqtt").strip("/")
         self.disc = (conf.get("HA_DISCOVERY_PREFIX") or "homeassistant").strip("/")
-        self.obj = re.sub(r"[^a-z0-9_]", "_", (conf.get("RADIO_ENTITY_PREFIX") or "car_radio").lower())
+        self.obj = re.sub(r"[^a-z0-9_]", "_", (conf.get("RADIO_ENTITY_PREFIX") or "jvc_radio").lower())
         self.base = f"{self.prefix}/{self.obj}"
         self.uid = "jvc2mqtt_" + self.mac.replace(":", "").lower()
 
@@ -320,7 +320,7 @@ class Bridge:
         return f"{self.entities[key][0]}.{self.obj}_{key}"
 
     def discovery(self):
-        dev = {"identifiers": [self.uid], "name": "Car Radio", "manufacturer": "JVC",
+        dev = {"identifiers": [self.uid], "name": "JVC Radio", "manufacturer": "JVC",
                "model": "KD-SX38MBT", "connections": [["bluetooth", self.mac.lower()]]}
         for key, (comp, cfg) in self.entities.items():
             c = {k: v for k, v in cfg.items() if not k.startswith("_")}

@@ -39,7 +39,7 @@ on the PC side.
 | JVC KD-SX38MBT | BT MAC `88:E0:34:B7:98:6C`. Accepts one remote at a time (the phone's Bluetooth must be off). |
 | **GarageEcho** (now) | Echo Show 8 1st gen with TECHO5 (Alpine, aarch64 kernel, 32-bit ARM userland: use `jvc2mqtt-arm`), **192.168.1.131**, `ssh root@…`. techo5-jvc-player in `/data/speaker-player` (MA player `GarageRadio`, speaker file `speakers/kd-sx38mbt.conf`); the Go bridge in `/data/speaker-player/jvc2mqtt/` (config, `mqtt-password`, `state.json`), started by that speaker file's `SPEAKER_WITH`. Log: `/run/speaker-player/speaker.log`. Its adapter is `hci0`. Started at boot by `/data/techo5-linux/rc.local` (installed 2026-12-19; before that a TECHO5 update's reboot left the radio and the bridge off). |
 | Odroid C2 (before) | 192.168.1.127 (Wi-Fi). Still has jvc2mqtt installed with the bridge off; its UB500 is unplugged and Squeezelite/BlueALSA are gone. Board setup is **HomeAssDonkey/ODroid-C2**. |
-| Home Assistant | 192.168.1.3:8123, Mosquitto app (MQTT user `mosquitto`). Entities: `number.jvc_radio_*`, `select.jvc_radio_*`, `binary_sensor.jvc_radio_connected`, … (device "Car Radio"). |
+| Home Assistant | 192.168.1.3:8123, Mosquitto app (MQTT user `mosquitto`). Entities: `number.jvc_radio_*`, `select.jvc_radio_*`, `binary_sensor.jvc_radio_connected`, … (device "JVC Radio"). |
 | Adam's phone | Samsung SM-S938U1; adb needs **Auto Blocker off** |
 
 A Linux host still works for the Python bridge (any box with Bluetooth in range; nothing may assume an
